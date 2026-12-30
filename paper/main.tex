@@ -1,0 +1,335 @@
+\documentclass[conference]{IEEEtran}
+
+\usepackage{cite}
+\usepackage{amsmath,amssymb,amsfonts}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{xcolor}
+\usepackage{url}
+\usepackage[hidelinks]{hyperref}
+
+\graphicspath{{figures/}}
+
+\renewcommand{\dbltopfraction}{0.92}
+\renewcommand{\topfraction}{0.92}
+\renewcommand{\textfraction}{0.06}
+\renewcommand{\dblfloatpagefraction}{0.80}
+\setlength{\textfloatsep}{4pt plus 1pt minus 2pt}
+\setlength{\dbltextfloatsep}{5pt plus 1pt minus 2pt}
+\setlength{\abovecaptionskip}{2pt}
+\setlength{\belowcaptionskip}{1pt}
+
+\begin{document}
+
+\title{Paired Temporal Robustness and Confidence Reliability of Vision-Based ADAS Object Detectors Under Transient Visual Perturbations}
+
+\author{\IEEEauthorblockN{Kabillan T A, Aditya Karan, Flavin C, Takur Charan Singh, TM Hari Krishna, and Arvind K. S}
+\IEEEauthorblockA{Department of Computer Science and Engineering, Jain (Deemed-to-be University), Bengaluru, India\\
+Email: \{22btrcl097, 22btrcl059, 22btrcl055, 22btrcl128, 22btrcl134, ks.arvind\}@jainuniversity.ac.in}}
+
+\maketitle
+
+\begin{abstract}
+Real-time monocular object detectors in Advanced Driver Assistance Systems (ADAS) face transient visual disturbances---tunnel-exit glare, localized fog banks, motion blur, and heavy rain---that unfold across onset, sustained peak, and clearance. Prior evaluations rely predominantly on static single-frame corruptions or non-releasing shocks without paired clean counterfactuals, obscuring recovery dynamics and masking confidence failures. We present an audited paired five-stage temporal benchmark (baseline, onset, sustained peak, release, restoration) with verified frame-to-label alignment, strict empty-ground-truth exclusion, symmetric stateless inference, and video-level statistical validation. Across 18 KITTI Tracking sequences (1,800 unique 10\,FPS human-annotated frames, 8,186 vehicle boxes, 50,328 frame evaluations, 701,958 detections), we evaluate YOLOv8n, NMS-free YOLO26n, and RT-DETR-L across four perturbations at four severities ($A \in \{0.25,0.50,0.75,1.00\}$). Four findings emerge: (1) Peak paired recall drops are strongly architecture- and corruption-dependent---nano CNNs lose 21.2--47.3 percentage points (pp), whereas RT-DETR-L cuts fog and rain drops to 11.8\,pp and 14.8\,pp ($p \le 0.010$) while remaining vulnerable to blur (35.2\,pp) and glare (19.6\,pp), refuting $\pm 5$\,pp cross-architecture parity under TOST; (2) under transient release, 100\% of degraded stateless sequences recover with zero post-restoration discrepancy ($\max_{t \ge t_3}|R_{\mathrm{corrupt}} - R_{\mathrm{clean}}| = 0.0000$), whereas prior persistent shocks right-censor up to 15/18 fog videos; (3) decomposing confidence by TP/FP uncovers severe \emph{selection-bias confidence-recall divergence}---under peak fog, YOLO26n recall falls 65.6\% and empty outputs hit 41.2\%, yet surviving mean confidence stays flat (0.556 vs.\ 0.550) as precision climbs to 95.9\%, causing 64.2--68.9\% missed-warning rates; and (4) detection ECE shifts in opposite directions, worsening for CNNs (0.150$\to$0.261; 0.217$\to$0.329) while improving for RT-DETR-L (0.193$\to$0.139). We release the audited codebase, tests, and a 30\,FPS$\leftrightarrow$5\,FPS aligned BDD100K GPU runner.
+\end{abstract}
+
+\begin{IEEEkeywords}
+ADAS, temporal robustness, object detection, confidence calibration, selection bias, KITTI, YOLO, RT-DETR, ISO 21448 (SOTIF).
+\end{IEEEkeywords}
+
+\section{Introduction}
+
+\begin{figure*}[!t]
+\centering
+\includegraphics[width=0.78\textwidth]{fig1_framework.pdf}
+\caption{Audited paired five-stage ADAS temporal-robustness and confidence-reliability evaluation framework. Every driving sequence is evaluated symmetrically on a bit-exact clean counterfactual ($S(t)=0$) and deterministic five-stage corrupted streams across three stateless detectors, feeding video-level paired bootstrap/TOST inference and decomposed confidence reliability audits.}
+\label{fig:framework}
+\end{figure*}
+
+Monocular object detectors underpin collision warning, adaptive cruise control, and emergency braking in production Advanced Driver Assistance Systems (ADAS). Under nominal daylight conditions, anchor-free CNNs such as YOLOv8~\cite{jocher2023yolov8}, NMS-free end-to-end detectors such as YOLOv10~\cite{wang2024yolov10} and YOLO26~\cite{jocher2026yolo26}, and hybrid vision transformers such as RT-DETR~\cite{zhao2024rtdetr} achieve strong accuracy on driving benchmarks~\cite{geiger2012kitti,yu2020bdd100k,caesar2020nuscenes,sun2020waymo}. In real driving, however, cameras suffer \emph{transient} visual disturbances---emerging from tunnels into solar glare, traversing fog banks, road-spray rain, or momentary motion blur. Under ISO 21448 (SOTIF)~\cite{iso21448sotif}, quantifying both perception loss during triggering conditions and the trustworthiness of runtime confidence monitors is essential for safe fallback.
+
+Evaluating \emph{temporal} video robustness introduces methodological hazards beyond static corruption suites~\cite{hendrycks2019imagenetc,michaelis2019robustness,liu2024ijcv,dong2023robust3d}. Auditing prototype ADAS temporal benchmarks exposed five critical pitfalls: (1) \emph{frame-rate label drift}, where joining 30\,FPS raw frames directly to 5\,FPS MOT annotations (e.g., BDD100K MOT~\cite{yu2020bdd100k}) causes $6\times$ temporal skew and spurious pre-shock recall collapse; (2) \emph{empty-GT recall inflation}, assigning $\mathrm{recall}=1.0$ on frames with zero annotated vehicles; (3) \emph{non-releasing shocks without paired clean controls}, preventing post-disturbance recovery measurement while confounding scene dynamics with corruption loss; (4) \emph{asymmetric execution}, pitting a persistent tracker against stateless inference; and (5) \emph{unstratified confidence pooling}, ignoring empty-output frames and TP/FP survivorship bias.
+
+We resolve these defects with the paired five-stage benchmark in Fig.~\ref{fig:framework}, making four contributions:
+\begin{itemize}
+\item \textbf{Audited Five-Stage Protocol}: Deterministic, bit-exact zero-identity perturbations paired against clean controls on 18 aligned 10\,FPS KITTI Tracking videos (1,800 unique frames, 8,186 boxes), plus a unit-tested 30\,FPS$\leftrightarrow$5\,FPS BDD100K GPU kit.
+\item \textbf{Refutation of Cross-Architecture Parity}: Across 50,328 frame evaluations of YOLOv8n, YOLO26n, and RT-DETR-L, video-level bootstrap CIs, Wilcoxon tests, and $\pm 5$\,pp TOST~\cite{lakens2017tost} reject parity on all conditions and expose a sharp split between atmospheric scattering (fog/rain) and spatial smearing/clipping (blur/glare).
+\item \textbf{Memoryless Recovery \& Censoring Ablation}: We verify exact post-restoration identity ($\max_{t \ge t_3}|R_{\mathrm{corrupt}}-R_{\mathrm{clean}}|=0.0000$) and zero ramp hysteresis, while showing non-releasing schedules right-censor 14--15/18 fog videos.
+\item \textbf{Selection-Bias Confidence-Recall Divergence}: Across 701,958 detections, we show mean confidence fails as a safety monitor primarily via survivorship bias (64.2--75.0\% missed warnings) while CNN and transformer ECE shift in opposite directions.
+\end{itemize}
+
+\section{Related Work}
+
+\textbf{Driving Benchmarks and Real-Time Detectors.} KITTI~\cite{geiger2012kitti,geiger2013ijrr}, BDD100K~\cite{yu2020bdd100k}, nuScenes~\cite{caesar2020nuscenes}, and Waymo~\cite{sun2020waymo} anchor road-scene evaluation alongside MS COCO~\cite{lin2014coco}. Real-time detection evolved from single-stage YOLO~\cite{redmon2016yolo} and anchor-free YOLOv8~\cite{jocher2023yolov8} to NMS-free end-to-end YOLOv10~\cite{wang2024yolov10} and YOLO26~\cite{jocher2026yolo26} (removing DFL and post-hoc NMS). Parallel detection transformers (DETR~\cite{carion2020detr}) reached real-time speed via hybrid self-attention in RT-DETR~\cite{zhao2024rtdetr}.
+
+\textbf{Corruption and Adverse-Weather Robustness.} ImageNet-C~\cite{hendrycks2019imagenetc} and detection extensions~\cite{michaelis2019robustness,liu2024ijcv,dong2023robust3d}, alongside real adverse-weather sets (Foggy Cityscapes~\cite{sakaridis2018foggy}, ACDC~\cite{sakaridis2021acdc}, Seeing Through Fog~\cite{bijelic2020fog}), reveal steep drops in low visibility, but evaluate static frames rather than releasing temporal lifecycles.
+
+\textbf{Temporal Perception and Calibration.} Video studies probe cross-frame generalization~\cite{shankar2021time}, feature aggregation (FGFA~\cite{zhu2017fgfa}, SELSA~\cite{wu2019selsa}), and tracking association (ByteTrack~\cite{zhang2022bytetrack}), while calibration work examines neural confidence error~\cite{guo2017calibration}, shift degradation~\cite{ovadia2019uncertainty}, and detection ECE~\cite{kuppers2020calibration,huseljic2025calibration}. We bridge these lines by connecting detection-level calibration to frame-level runtime monitoring under transient perturbations.
+
+\section{Methodology}
+
+\subsection{Dataset Alignment, Filtering, and Transparent Accounting}
+We evaluate the 18 KITTI Object Tracking 2D sequences~\cite{geiger2012kitti,geiger2013ijrr} containing $\ge 100$ consecutive 10\,FPS frames (\texttt{0000}--\texttt{0003}, \texttt{0005}--\texttt{0011}, \texttt{0014}--\texttt{0016}, \texttt{0018}--\texttt{0020}), where imagery and labels share exact 1:1 native timestamps ($\Delta t = 0.1$\,s). Uniform 100-frame windows (10.0\,s) yield \textbf{1,800 unique human-annotated frames} and \textbf{8,186 vehicle GT boxes} (\texttt{Car}, \texttt{Van}$\to$\texttt{car}; \texttt{Truck}$\to$\texttt{truck}; \texttt{Tram}$\to$\texttt{bus}; height $\ge 15$\,px; \texttt{DontCare} zones tracked separately). Exactly \textbf{37 frames (2.06\%)} have zero vehicles and are strictly assigned $\mathrm{recall}=\mathrm{NaN}$ (never 1.0) while retaining FPs for precision and empty-output accounting. Visual overlay checks verify zero temporal drift. Across clean controls, four primary 5-stage corruptions, severity sweeps, and ablations, the study executes \textbf{50,328 detector frame evaluations} (24,120 YOLOv8n, 24,120 YOLO26n, 2,088 RT-DETR-L) and logs \textbf{701,958 detections} ($\mathrm{conf} \ge 0.10$). For local GPU expansion on BDD100K MOT~\cite{yu2020bdd100k}, our turnkey runner (\texttt{rtx4060\_bdd100k.py}) enforces $f_{\mathrm{raw}} = \mathrm{round}(f_{\mathrm{MOT}} \cdot \mathrm{FPS}_{\mathrm{video}} / \mathrm{FPS}_{\mathrm{MOT}})$, eliminating the $6\times$ drift defect.
+
+\subsection{Deterministic Five-Stage Perturbation Engine}
+For sequence step $t \in \{0,\dots,99\}$ and severity amplitude $A \in \{0.25, 0.50, 0.75, 1.00\}$, the normalized five-stage schedule with boundaries $(t_0,t_1,t_2,t_3)=(20,30,60,70)$ (2.0, 3.0, 6.0, 7.0\,s) is:
+\begin{equation}
+S(t) = A \cdot \begin{cases}
+0, & t < t_0 \;\text{(Baseline)} \\
+((t - t_0)/(t_1 - t_0))^{p}, & t_0 \le t < t_1 \;\text{(Onset)} \\
+1, & t_1 \le t < t_2 \;\text{(Sustained)} \\
+((t_3 - t)/(t_3 - t_2))^{q}, & t_2 \le t < t_3 \;\text{(Release)} \\
+0, & t \ge t_3 \;\text{(Restored)}
+\end{cases}
+\label{eq:schedule}
+\end{equation}
+with $p=q=2$ for the primary transient protocol. Three transition ablations on glare and fog compare: \emph{Gradual} (3\,s linear ramps, $t_1=50, t_3=90, p=q=1$), \emph{Instantaneous} (step at $t_0=20, t_2=60$), and \emph{Persistent} (prior-work baseline clamping $S(t)=A$ for $t \ge t_1$).
+
+\begin{figure*}[!t]
+\centering
+\includegraphics[width=0.76\textwidth]{fig2_schedule_and_grid.pdf}
+\caption{(a) Five-stage perturbation schedule $S(t)$ (10\,FPS) and gradual, instantaneous, and persistent (prior-work) ablation profiles. (b) Deterministic $4\times 5$ calibration grid on KITTI Seq.\ 0020 ($t=4.5$\,s), demonstrating bit-exact $A=0$ identity and progressive physical severity.}
+\label{fig:schedule}
+\end{figure*}
+
+All four operators are deterministic, seeded by \texttt{(base\_seed, seq\_id, condition)}, temporally coherent, and satisfy bit-exact identity $f(I,0)\equiv I$ (Fig.~\ref{fig:schedule}): \textbf{Glare} (asymmetric upper-horizon solar bloom, veiling glow, and highlight clipping; $A=1.0$ mean saturation $=68.8\%$, RMS contrast $=36.5$); \textbf{Fog} (depth-proxy Koschmieder airlight $(218,222,226)$ with spatial haze; $A=1.0$ saturation $=0.0\%$, RMS contrast $=13.1$); \textbf{Motion Blur} (horizontal linear PSF up to 31\,px; RMS contrast $=71.8$); and \textbf{Rain} (multi-layer vertically advected streaks with mild dimming; RMS contrast $=61.9$).
+
+\subsection{Symmetric Stateless Detector and Matching Protocol}
+We evaluate pretrained COCO~\cite{lin2014coco} \textbf{YOLOv8n}~\cite{jocher2023yolov8}, \textbf{YOLO26n}~\cite{jocher2026yolo26}, and \textbf{RT-DETR-L}~\cite{zhao2024rtdetr} under identical letterboxing (\texttt{imgsz=640}), strictly stateless \texttt{model.predict()} inference, and identical vehicle classes (\texttt{car}=2, \texttt{bus}=5, \texttt{truck}=7) on an isolated Intel Xeon Platinum 8581C CPU environment (PyTorch 2.16, Ultralytics 8.4). YOLOv8n and YOLO26n run at full 10\,FPS ($\mathrm{stride}=1$); due to its $\sim 1.2$\,s/frame CPU latency, RT-DETR-L runs at $\mathrm{stride}=5$ (2\,FPS) across clean controls, primary $A=1.0$ streams, and all four severity amplitudes, providing exact timestamp-matched pairs across all 18 sequences. Matching uses confidence-sorted greedy one-to-one assignment ($\mathrm{IoU}\ge 0.50$, primary operational threshold $\theta=0.25$, sensitivity checked at $\theta \in \{0.10, 0.25, 0.50\}$) in vehicle-grouped and class-strict modes, ignoring unmatched predictions inside KITTI \texttt{DontCare} zones ($\mathrm{IoA}\ge 0.50$)~\cite{geiger2012kitti}.
+
+\subsection{Temporal Metrics, Confidence Audits, and Statistical Inference}
+For video $v \in \{1,\dots,18\}$ and valid frame $t$ ($N_{\mathrm{gt}}>0$), paired recall drop is $D(v,t) = R_{\mathrm{clean}}(v,t) - R_{\mathrm{corrupt}}(v,t)$ (percentage points, pp). Cumulative hazard exposure is measured via \textbf{Integrated Detection Deficit (IDD)} and \textbf{Failure Duration ($T_{\mathrm{fail}}$)} ($\tau=0.80$, $R_{\mathrm{clean}}>0$):
+\begin{align}
+\mathrm{IDD}_v &= \sum_{t} \max\!\big(0, D(v,t)\big)\,\Delta t, \\
+T_{\mathrm{fail},v} &= \sum_{t} \mathbb{I}\!\left[R_{\mathrm{corrupt}}(v,t) < \tau\,R_{\mathrm{clean}}(v,t)\right]\Delta t.
+\end{align}
+\textbf{Sustained Right-Censored Recovery Latency ($L_{\mathrm{rec}}$)} measures elapsed time from release ($t_2 \to L_{\mathrm{release}}$) or restoration ($t_3 \to L_{\mathrm{post}}$) until $k=3$ consecutive valid frames satisfy $R_{\mathrm{corrupt}} \ge \tau R_{\mathrm{clean}}$ among degraded videos; unrecovered videos are strictly right-censored rather than assigned $\infty$.
+
+\textbf{Detection ECE}~\cite{kuppers2020calibration} evaluates 10-bin calibration over all predictions ($\mathrm{conf}\ge 0.25$):
+\begin{equation}
+\mathrm{ECE} = \sum_{m=1}^{10} \frac{|B_m|}{N_{\mathrm{pred}}} \left|\mathrm{Prec}(B_m) - \overline{c}(B_m)\right|.
+\end{equation}
+Operational \textbf{Confidence-Recall Divergence} on non-empty corrupted frames ($N_{\mathrm{pred}}>0$, $R_{\mathrm{clean}}>0$) flags frames where mean confidence remains high despite $\ge 50\%$ recall collapse ($\alpha=0.90, \beta=0.50$):
+\begin{equation}
+\begin{split}
+\mathcal{E}_{\mathrm{div}}(v,t) = \mathbb{I}\!\big[\bar{c}_{\mathrm{corrupt}}(v,t) &\ge \alpha\,\bar{c}_{\mathrm{clean}}(v,t) \\
+\wedge\; R_{\mathrm{corrupt}}(v,t) &\le \beta\,R_{\mathrm{clean}}(v,t)\big],
+\end{split}
+\end{equation}
+giving $P_{\mathrm{div}} = \Pr(\mathcal{E}_{\mathrm{div}} \mid N_{\mathrm{pred}}>0)$, conditional \textbf{Missed-Warning Rate (MWR)} $\Pr(\bar{c}_{\mathrm{corrupt}} \ge \alpha \bar{c}_{\mathrm{clean}} \mid R_{\mathrm{corrupt}} \le \beta R_{\mathrm{clean}}, N_{\mathrm{pred}}>0)$, empty-output rate $\Pr(N_{\mathrm{pred}}=0)$, and within-video Spearman $\rho(\bar{c}, R)$.
+
+To account for temporal autocorrelation, \textbf{the video ($n=18$) is the statistical unit}. We compute 5,000-resample video-level percentile bootstrap 95\% CIs~\cite{efron1994bootstrap}, two-sided paired Wilcoxon signed-rank tests, and TOST equivalence tests~\cite{lakens2017tost} at a pre-specified $\pm 5$\,pp margin.
+
+\section{Experimental Results}
+
+\begin{figure*}[!t]
+\centering
+\includegraphics[width=0.78\textwidth]{fig3_paired_trajectories.pdf}
+\caption{Paired five-stage vehicle recall trajectories ($A=1.0$) across four perturbations on 18 KITTI sequences. Shaded spans denote onset ($2$--$3$\,s), sustained peak ($3$--$6$\,s), and release ($6$--$7$\,s); ribbons denote video-level 95\% bootstrap CIs; dashed/dotted lines show matched clean controls. Stride-5 RT-DETR-L points outside $[2.0,7.5]$\,s coincide bit-exactly with clean control frames ($S(t)=0$).}
+\label{fig:trajectories}
+\end{figure*}
+
+\begin{table}[!t]
+\centering
+\scriptsize
+\caption{Clean Baseline Performance, Stratified Recall, and CPU Latency Across 18 KITTI Videos (95\% Video-Level Bootstrap CIs).}
+\label{tab:clean}
+\setlength{\tabcolsep}{2.0pt}
+\renewcommand{\arraystretch}{1.04}
+\begin{tabular}{lccc}
+\toprule
+\textbf{Metric} & \textbf{YOLOv8n} & \textbf{YOLO26n} & \textbf{RT-DETR-L} \\
+\midrule
+Vehicle Recall (\%) & 69.0 [61.6, 76.0] & 67.3 [60.5, 74.0] & \textbf{90.5} [87.4, 93.7] \\
+Class-Strict (\%) & 65.9 [57.8, 73.6] & 64.5 [57.2, 71.7] & \textbf{86.4} [80.9, 90.8] \\
+Precision (\%) & 72.9 [67.3, 78.3] & \textbf{78.7} [73.5, 83.6] & 43.4 [36.5, 50.6] \\
+Mean Conf. & 0.565 [0.532, 0.596] & 0.557 [0.523, 0.590] & 0.577 [0.540, 0.618] \\
+\midrule
+Rec.\ S/M/L (\%) & 44.8 / 66.3 / 93.0 & 42.5 / 62.7 / 93.2 & \textbf{88.4} / \textbf{83.8} / \textbf{94.7} \\
+Rec.\ Occ 0/1/2 & 84.1 / 63.5 / 32.2 & 83.0 / 60.5 / 26.0 & \textbf{96.2} / \textbf{89.0} / \textbf{57.2} \\
+\midrule
+Med / p95 (ms) & 34.5 / 50.4 & \textbf{29.0} / \textbf{34.7} & 1,205.8 / 7,435.0 \\
+Frame Evals & 24,120 & 24,120 & 2,088 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{table*}[!t]
+\centering
+\scriptsize
+\caption{Sustained-Peak Paired Degradation ($A=1.0$, $t \in [3.0,6.0)$\,s), Precision, Hazard Exposure (IDD, $T_{\mathrm{fail}}$), and Release Recovery ($L_{\mathrm{release}}$) Across 18 KITTI Videos (Mean [95\% Bootstrap CI]).}
+\label{tab:peak}
+\setlength{\tabcolsep}{2.9pt}
+\renewcommand{\arraystretch}{1.03}
+\begin{tabular}{llccccccc}
+\toprule
+\textbf{Model} & \textbf{Cond.} & \textbf{Corr.\ Rec.\ (\%)} & \textbf{Drop $D$ (pp)} & \textbf{Rel.\ Drop (\%)} & \textbf{Corr.\ Prec.\ (\%)} & \textbf{IDD (rec$\cdot$s)} & \textbf{$T_{\mathrm{fail}}$ (s)} & \textbf{$L_{\mathrm{release}}$ (s)} \\
+\midrule
+\textbf{YOLOv8n} & Glare & 45.2 [33.8, 56.9] & 26.1 [17.2, 35.8] & 37.7 [25.4, 51.1] & 71.2 [59.5, 81.1] & 0.88 [0.60, 1.20] & 1.84 [1.38, 2.29] & 0.20 [0.06, 0.43] \\
+ & Fog   & 24.4 [15.3, 34.6] & 46.9 [38.1, 56.4] & 68.1 [57.0, 78.8] & 92.8 [88.4, 96.3] & 1.66 [1.37, 1.99] & 2.97 [2.58, 3.34] & 0.44 [0.27, 0.66] \\
+ & Blur  & 34.3 [24.1, 45.2] & 37.0 [27.9, 46.9] & 54.1 [41.6, 66.8] & 81.6 [68.1, 91.8] & 1.30 [1.02, 1.60] & 2.56 [2.09, 2.99] & 0.38 [0.22, 0.61] \\
+ & Rain  & 24.0 [16.5, 32.1] & 47.3 [38.5, 56.0] & 67.7 [56.9, 77.8] & 77.9 [64.0, 88.7] & 1.56 [1.28, 1.83] & 2.69 [2.33, 2.98] & 0.31 [0.17, 0.53] \\
+\midrule
+\textbf{YOLO26n} & Glare & 46.3 [34.2, 58.9] & 21.2 [11.8, 31.5] & 32.7 [19.6, 47.0] & 75.4 [63.3, 85.5] & 0.76 [0.46, 1.09] & 1.66 [1.17, 2.16] & 0.22 [0.06, 0.48] \\
+ & Fog   & 26.1 [16.9, 36.2] & 41.4 [34.7, 47.8] & 65.6 [54.2, 76.6] & \textbf{95.9} [93.4, 97.9] & 1.55 [1.30, 1.79] & 2.94 [2.55, 3.33] & 0.55 [0.37, 0.76] \\
+ & Blur  & 27.8 [19.1, 37.1] & 39.7 [30.9, 50.1] & 60.5 [49.4, 71.9] & 86.4 [72.6, 95.0] & 1.45 [1.17, 1.77] & 2.74 [2.37, 3.11] & 0.43 [0.28, 0.63] \\
+ & Rain  & 30.4 [23.3, 37.4] & 37.1 [30.8, 44.6] & 56.9 [48.4, 65.8] & 83.4 [71.5, 91.1] & 1.27 [1.08, 1.49] & 2.51 [2.22, 2.77] & 0.33 [0.20, 0.54] \\
+\midrule
+\textbf{RT-DETR-L} & Glare & \textbf{72.4} [62.9, 81.6] & \textbf{19.6} [9.6, 30.7]  & \textbf{20.2} [9.8, 31.4]  & 52.2 [43.8, 61.1] & \textbf{0.67} [0.35, 1.03] & \textbf{1.19} [0.67, 1.75] & ---$^\dagger$ \\
+ & Fog   & \textbf{80.1} [70.7, 88.5] & \textbf{11.8} [5.6, 18.4]  & \textbf{13.6} [6.2, 21.8]  & 56.4 [48.2, 64.5] & \textbf{0.44} [0.23, 0.65] & \textbf{1.00} [0.47, 1.58] & ---$^\dagger$ \\
+ & Blur  & \textbf{56.7} [45.7, 67.8] & \textbf{35.2} [24.1, 47.1] & \textbf{37.8} [26.7, 49.3] & 34.9 [28.1, 41.3] & \textbf{1.23} [0.83, 1.67] & \textbf{2.36} [1.75, 2.92] & ---$^\dagger$ \\
+ & Rain  & \textbf{77.1} [66.6, 86.3] & \textbf{14.8} [7.7, 23.0]  & \textbf{16.9} [8.5, 27.0]  & 39.4 [32.8, 45.7] & \textbf{0.50} [0.28, 0.76] & \textbf{0.94} [0.50, 1.47] & ---$^\dagger$ \\
+\bottomrule
+\multicolumn{9}{l}{\footnotesize $^\dagger$RT-DETR-L uses stride 5 ($\Delta t=0.5$\,s), too coarse for sub-second $k=3$ release latency; post-restoration discrepancy is verified identically $0.0000$.}
+\end{tabular}
+\end{table*}
+
+\subsection{Clean Baseline, Stratified Recall, and Runtime Latency}
+Table~\ref{tab:clean} reports nominal clean performance. YOLOv8n and YOLO26n reach similar recall (69.0\% vs.\ 67.3\%), while NMS-free YOLO26n improves precision (78.7\% vs.\ 72.9\%) and cuts median CPU latency by 16.0\% (29.0 vs.\ 34.5\,ms; p95 34.7 vs.\ 50.4\,ms). Both nano CNNs struggle on small (42.5--44.8\%) and heavily occluded (\texttt{occ2}: 26.0--32.2\%) vehicles. At $\theta=0.25$, RT-DETR-L achieves 90.5\% clean recall (88.4\% small, 57.2\% \texttt{occ2}) by emitting 10.1 predictions/frame (vs.\ 3.6--4.2 for YOLO), trading precision (43.4\%, with low-confidence FPs averaging 0.394 vs.\ 0.799 for TPs) and incurring $41.6\times$ higher CPU latency (1,205.8\,ms). Clean trajectories remain flat across all 10\,s (Fig.~\ref{fig:trajectories}), confirming that pre-shock recall collapse in unaligned prior work was a timestamp-drift artifact.
+
+\begin{figure*}[!t]
+\centering
+\includegraphics[width=0.80\textwidth]{fig4_severity_and_comparison.pdf}
+\caption{(a) Mean paired recall drop ($D$, pp) averaged across four perturbations vs.\ amplitude $A \in \{0.00, 0.25, 0.50, 0.75, 1.00\}$ (95\% bootstrap CIs). (b) Forest plot of paired cross-architecture recall-drop differences at $A=1.0$ relative to the $\pm 5$\,pp TOST equivalence band; positive values favor the second model.}
+\label{fig:sev_cmp}
+\end{figure*}
+
+\begin{table}[!t]
+\centering
+\scriptsize
+\caption{Paired Cross-Architecture Differences in Peak Recall Drop ($\Delta D = D_A - D_B$, pp), Wilcoxon $p$, and TOST ($\pm 5$\,pp).}
+\label{tab:paired}
+\setlength{\tabcolsep}{2.2pt}
+\renewcommand{\arraystretch}{1.03}
+\begin{tabular}{llcccc}
+\toprule
+\textbf{Pair ($A - B$)} & \textbf{Cond.} & \textbf{$\Delta D$ [95\% CI] (pp)} & \textbf{$p_{\mathrm{Wilc}}$} & \textbf{$p_{\mathrm{TOST}}$} & \textbf{Eq.?} \\
+\midrule
+\textbf{YOLOv8n $-$ YOLO26n} & Glare & +4.9 [+1.7, +7.7]  & \textbf{0.007} & 0.472 & No \\
+ & Fog   & +5.5 [$-$0.6, +13.0] & 0.140 & 0.557 & No \\
+ & Blur  & $-$2.7 [$-$7.1, +1.6] & 0.327 & 0.163 & No \\
+ & Rain  & +10.2 [+3.6, +16.0] & \textbf{0.010} & 0.933 & No \\
+\midrule
+\textbf{YOLO26n $-$ RT-DETR} & Glare & +2.1 [$-$6.8, +11.0] & 0.570 & 0.268 & No \\
+ & Fog   & +30.6 [+19.8, +41.3] & \textbf{0.0005} & 1.000 & No \\
+ & Blur  & +5.8 [$-$5.0, +17.5] & 0.408 & 0.555 & No \\
+ & Rain  & +20.7 [+7.8, +32.6] & \textbf{0.010} & 0.986 & No \\
+\midrule
+\textbf{YOLOv8n $-$ RT-DETR} & Glare & +8.8 [$-$1.2, +18.8] & 0.100 & 0.761 & No \\
+ & Fog   & +37.8 [+25.8, +50.3] & \textbf{0.0003} & 1.000 & No \\
+ & Blur  & +3.5 [$-$6.7, +13.5] & 0.649 & 0.390 & No \\
+ & Rain  & +30.6 [+18.3, +42.4] & \textbf{0.001} & 1.000 & No \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Paired Five-Stage Trajectories and Severity-Response Curves}
+Fig.~\ref{fig:trajectories} and Table~\ref{tab:peak} summarize paired five-stage degradation at $A=1.0$. Four clear patterns emerge:
+(1) \textbf{Severe CNN atmospheric collapse}: Dense fog and heavy rain reduce YOLOv8n recall by 46.9\,pp (68.1\% rel.) and 47.3\,pp (67.7\%), and YOLO26n by 41.4\,pp (65.6\%) and 37.1\,pp (56.9\%), pushing IDD to 1.27--1.66\,rec$\cdot$s and $T_{\mathrm{fail}}$ to 2.51--2.97\,s of the 3.0\,s peak window.
+(2) \textbf{CNN precision rises under corruption}: Precision increases from 72.9\%$\to$92.8\% (YOLOv8n) and 78.7\%$\to$95.9\% (YOLO26n) under fog, as contrast loss extinguishes distant/marginal boxes faster than it creates FPs.
+(3) \textbf{Nonlinear severity cliffs} (Fig.~\ref{fig:sev_cmp}a): Glare and rain exhibit sharp thresholds (e.g., YOLOv8n glare drop stays $\le 3.4$\,pp through $A=0.75$ before jumping to 26.1\,pp at $A=1.0$; rain jumps from 3.2\,pp at $A=0.50$ to 28.3\,pp at $A=0.75$), whereas fog and blur degrade more steadily from $A=0.25$.
+(4) \textbf{Corruption-specific transformer resilience}: RT-DETR-L slashes fog IDD by 72--74\% (0.44 vs.\ 1.55--1.66\,rec$\cdot$s) and rain IDD by 61--68\% (0.50 vs.\ 1.27--1.56), maintaining 80.1\% and 77.1\% recall at $A=1.0$. Yet under motion blur it loses 35.2\,pp (IDD $=1.23$\,rec$\cdot$s, precision dropping to 34.9\%), showing global self-attention resists low-contrast veiling and localized streaks far better than directional edge smearing.
+
+\begin{figure*}[!t]
+\centering
+\includegraphics[width=0.74\textwidth]{fig5_confidence_divergence.pdf}
+\caption{Three-row confidence-recall decomposition for YOLO26n under five-stage Glare (left) and Fog (right) at $A=1.0$: paired recall (top), confidence decomposed into all/TP/FP detections (middle), and detections/frame with empty-output percentage (bottom). Survivorship bias keeps mean confidence flat at 0.550 despite a 65.6\% recall collapse in fog.}
+\label{fig:conf_div}
+\end{figure*}
+
+\begin{table*}[!t]
+\centering
+\scriptsize
+\caption{Confidence Reliability Audit at Sustained Peak ($A=1.0$): Mean Confidence (Clean vs.\ Corrupt All/TP/FP), Detection ECE, High-Conf.\ FP Fraction ($\ge 0.70$), Empty Rate, Divergence $P_{\mathrm{div}}$, Missed-Warning Rate (MWR), and Within-Video Spearman $\rho$.}
+\label{tab:conf}
+\setlength{\tabcolsep}{2.9pt}
+\renewcommand{\arraystretch}{1.02}
+\begin{tabular}{llcccccccc}
+\toprule
+\textbf{Model} & \textbf{Cond.} & \textbf{$\bar{c}_{\mathrm{clean}}$/$\bar{c}_{\mathrm{corr}}$} & \textbf{$\bar{c}_{\mathrm{TP}}$/$\bar{c}_{\mathrm{FP}}$} & \textbf{ECE} & \textbf{Hi-FP (\%)} & \textbf{Empty (\%)} & \textbf{$P_{\mathrm{div}}$ Pool/Vid (\%)} & \textbf{MWR (\%)} & \textbf{Spearman $\rho$ [95\% CI]} \\
+\midrule
+\textbf{YOLOv8n} & Clean & 0.566 / ---   & 0.631 / 0.376 & 0.150 & ---  & ---  & ---             & ---  & $+0.04$ [$-0.07, +0.15$] \\
+ & Glare & 0.566 / 0.556 & 0.604 / 0.357 & 0.192 & 2.61 & 19.0 & 16.6 / 17.0     & 54.7 & $-0.13$ [$-0.25, -0.01$] \\
+ & Fog   & 0.566 / 0.549 & 0.570 / 0.319 & 0.311 & 0.17 & 40.9 & \textbf{42.1} / 33.8 & \textbf{64.2} & $+0.02$ [$-0.20, +0.24$] \\
+ & Blur  & 0.566 / 0.535 & 0.559 / 0.380 & 0.271 & 3.58 & 22.4 & 30.6 / 28.1     & 57.3 & $-0.09$ [$-0.30, +0.12$] \\
+ & Rain  & 0.566 / 0.441 & 0.463 / 0.340 & 0.350 & 0.98 & 37.8 & 18.8 / 16.5     & 29.2 & $+0.04$ [$-0.07, +0.15$] \\
+\midrule
+\textbf{YOLO26n} & Clean & 0.558 / ---   & 0.605 / 0.361 & 0.217 & ---  & ---  & ---             & ---  & $+0.04$ [$-0.07, +0.15$] \\
+ & Glare & 0.556 / 0.535 & 0.586 / 0.341 & 0.238 & 1.17 & 14.7 & 11.8 / 13.2     & 44.1 & $-0.08$ [$-0.27, +0.11$] \\
+ & Fog   & 0.556 / 0.550 & 0.560 / 0.368 & 0.373 & 0.68 & 41.2 & \textbf{39.4} / 33.7 & \textbf{68.9} & $-0.08$ [$-0.27, +0.11$] \\
+ & Blur  & 0.556 / 0.499 & 0.508 / 0.346 & 0.401 & 0.55 & 34.4 & 27.5 / 24.1     & 49.7 & $-0.11$ [$-0.29, +0.06$] \\
+ & Rain  & 0.556 / 0.425 & 0.441 / 0.332 & 0.388 & 0.67 & 31.0 & 11.9 / 10.1     & 23.8 & $+0.06$ [$-0.04, +0.16$] \\
+\midrule
+\textbf{RT-DETR-L} & Clean & 0.575 / ---   & 0.799 / 0.394 & 0.193 & ---  & ---  & ---             & ---  & $+0.01$ [$-0.13, +0.15$] \\
+ & Glare & 0.563 / 0.596 & 0.753 / 0.395 & 0.128 & 10.38 & 0.9 & 17.0 / 16.7     & \textbf{75.0} & $+0.20$ [$-0.01, +0.40$] \\
+ & Fog   & 0.563 / 0.549 & 0.686 / 0.364 & 0.127 & 6.00 & 0.0  & 7.5 / 7.4       & 57.1 & $+0.31$ [$+0.07, +0.52$] \\
+ & Blur  & 0.563 / 0.440 & 0.575 / 0.352 & 0.123 & 5.68 & 3.7  & 15.5 / 15.4     & 39.0 & $+0.15$ [$-0.10, +0.38$] \\
+ & Rain  & 0.563 / 0.494 & 0.686 / 0.366 & 0.182 & 6.48 & 1.9  & 5.7 / 5.7       & 37.5 & $-0.04$ [$-0.26, +0.20$] \\
+\bottomrule
+\end{tabular}
+\end{table*}
+
+\subsection{Cross-Architecture Paired Tests and Refutation of Parity}
+Table~\ref{tab:paired} and Fig.~\ref{fig:sev_cmp}b test paired differences $\Delta D = D_A - D_B$ across the same 18 videos. \textbf{No model pair passes $\pm 5$\,pp TOST equivalence on any condition} (all $p_{\mathrm{TOST}} \ge 0.163$), refuting architectural invariance. Between CNN generations, YOLO26n significantly lowers recall drop vs.\ YOLOv8n on \textbf{rain} (+10.2\,pp, $p=0.010$) and \textbf{glare} (+4.9\,pp, $p=0.007$), with non-significant differences on fog (+5.5\,pp) and blur ($-2.7$\,pp). RT-DETR-L decisively outperforms both CNNs on \textbf{fog} (+30.6 to +37.8\,pp, $p \le 0.0005$) and \textbf{rain} (+20.7 to +30.6\,pp, $p \le 0.010$), while remaining statistically indistinguishable on \textbf{blur} and \textbf{glare} ($p \ge 0.100$).
+
+\begin{figure*}[!t]
+\centering
+\includegraphics[width=0.78\textwidth]{fig6_calibration_and_ablations.pdf}
+\caption{(a) Detection reliability diagrams ($\mathrm{conf}\ge 0.25$) for clean (dotted) vs.\ pooled peak shock ($A=1.0$, solid). CNNs are under-confident (ECE worsens under shock), whereas RT-DETR-L is over-confident at low/mid bins (ECE improves under shock). (b) Fog transition ablation (YOLO26n) showing matched-peak equivalence and persistent right-censoring.}
+\label{fig:calib_abl}
+\end{figure*}
+
+\begin{table}[!t]
+\centering
+\scriptsize
+\caption{Pooled Recall and Peak Drop (pp) Across Confidence Thresholds $\theta \in \{0.10, 0.25, 0.50\}$ (Sustained Stage, $A=1.0$).}
+\label{tab:thresh}
+\setlength{\tabcolsep}{3.6pt}
+\renewcommand{\arraystretch}{1.02}
+\begin{tabular}{llccccc}
+\toprule
+\textbf{Model} & $\theta$ & \textbf{Clean (\%)} & \textbf{Glare} & \textbf{Fog} & \textbf{Blur} & \textbf{Rain} \\
+\midrule
+\textbf{YOLOv8n} & 0.10 & 79.6 & 21.8 & 48.8 & 38.2 & 39.3 \\
+ & 0.25 & 68.8 & 22.3 & 46.8 & 37.8 & 45.0 \\
+ & 0.50 & 47.8 & 15.6 & 34.4 & 28.7 & 38.0 \\
+\midrule
+\textbf{YOLO26n} & 0.10 & 78.0 & 18.2 & 45.5 & 39.6 & 27.6 \\
+ & 0.25 & 63.8 & 17.4 & 40.9 & 36.3 & 32.8 \\
+ & 0.50 & 43.0 & 12.9 & 28.2 & 29.2 & 31.1 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Post-Disturbance Recovery and Transition-Profile Ablations}
+Under five-stage transient release, \textbf{100\% of degraded videos recover} (0/18 right-censored across all conditions for both CNNs). During the 1\,s release ramp ($t \in [6,7)$\,s), mean $L_{\mathrm{release}}$ reflects each corruption's severity cliff (0.20--0.22\,s for glare vs.\ 0.44--0.55\,s for fog; Table~\ref{tab:peak}). Once $S(t)=0$ at $t_3=7.0$\,s, \textbf{post-restoration discrepancy is identically 0.0000 across all 18 sequences, 4 conditions, and 3 detectors}. Seventeen of 18 sequences meet $L_{\mathrm{post}}=0.0$\,s immediately; Seq.\ 0008 shows $L_{\mathrm{post}}=0.9$\,s solely because clean recall itself is 0.0 on $t \in [7.0,7.8]$\,s until both bit-identical streams detect at 7.9\,s.
+
+Transition ablations (Fig.~\ref{fig:calib_abl}b) establish three mechanistic results: (1) matched peak frames ($t \in [5,6)$\,s) between 3\,s gradual and 1\,s transient ramps agree identically ($\max |R_{\mathrm{grad}}-R_{\mathrm{trans}}|=0.0000$), proving zero hidden hysteresis in stateless detectors; (2) instantaneous step fog inflicts 48.5\,pp (YOLOv8n) / 42.9\,pp (YOLO26n) mean onset drop ($t \in [2,3)$\,s) vs.\ 12.7 / 16.7\,pp under the 1\,s ramp; and (3) the prior-work \textbf{persistent} schedule right-censors \textbf{14/18 (YOLOv8n)} and \textbf{15/18 (YOLO26n)} fog sequences (and 3/18 glare), demonstrating why non-releasing shocks fabricate unbounded recovery latencies.
+
+\subsection{Confidence Calibration and Selection-Bias Divergence}
+Fig.~\ref{fig:conf_div} and Table~\ref{tab:conf} reveal a critical runtime monitoring hazard. Under peak fog, YOLO26n recall collapses 65.6\% (67.5\%$\to$26.1\%), predictions drop from 3.64 to 1.08/frame, and empty-output frames surge to 41.2\%---yet \textbf{mean confidence of surviving detections remains flat} (0.556 clean vs.\ 0.550 fog).
+
+Two distinct mechanisms explain this failure:
+(1) \textbf{Survivorship bias dominates CNN divergence}: High-confidence FPs ($\ge 0.70$) are rare in fog (0.17\% YOLOv8n, 0.68\% YOLO26n). Rather, fog wipes out distant/occluded vehicles below $\theta=0.25$, leaving mostly large nearby TPs ($\bar{c}_{\mathrm{TP}}=0.560$--$0.570$). Consequently, non-empty $P_{\mathrm{div}}$ reaches \textbf{42.1\%} (YOLOv8n) and \textbf{39.4\%} (YOLO26n), missed-warning rates hit \textbf{64.2--68.9\%}, and within-video Spearman $\rho(\bar{c},R)$ is near zero or negative across CNN conditions. For RT-DETR-L under glare, mean confidence even \emph{rises} (0.563$\to$0.596, 10.38\% high-conf FPs), producing a \textbf{75.0\%} missed-warning rate while empty outputs stay $\le 3.7\%$.
+(2) \textbf{Opposite Detection-ECE shifts} (Fig.~\ref{fig:calib_abl}a): Both CNNs sit \emph{above} the reliability diagonal (under-confident); as empirical precision rises to 92.8--95.9\% under shock, pooled ECE \emph{worsens} (YOLOv8n 0.150$\to$0.261; YOLO26n 0.217$\to$0.329; blur 0.401). Conversely, RT-DETR-L sits \emph{below} the diagonal on clean frames (over-confident, ECE $=0.193$), and pooled peak ECE \emph{improves} to 0.139 as shock suppresses weak FP queries.
+
+Table~\ref{tab:thresh} confirms threshold stability across $\theta \in \{0.10, 0.25, 0.50\}$: lowering $\theta$ to 0.10 recovers recall under rain/glare, but severe fog (45.5--48.8\,pp) and blur (38.2--39.6\,pp) deficits persist because lost targets vanish below even minimal score thresholds.
+
+\section{Discussion and Limitations}
+
+\textbf{ISO 21448 (SOTIF) Runtime Monitoring.} Because survivorship bias leaves mean confidence blind to 44--75\% of severe recall drops, ADAS safety monitors should replace mean-confidence alarms with joint \emph{detection-count anomalies} (tracking drops in $N_{\mathrm{pred}}(t)$ and empty-output bursts) fused with sub-millisecond \emph{optical diagnostics}: peak fog collapses RMS contrast to 13.1 and peak glare drives pixel saturation to 68.8\%, flagging hazardous triggering conditions before perception fails silently. Architecturally, RT-DETR-L offers strong fog/rain and small-vehicle resilience when GPU compute allows and $\theta$ is tuned or calibrated~\cite{kuppers2020calibration} to curb low-confidence FPs; on tight edge budgets, NMS-free YOLO26n delivers 16\% lower CPU latency and stronger glare/rain resilience than YOLOv8n.
+
+\textbf{Limitations.} (1) \emph{Synthetic vs.\ physical weather}: deterministic operators enable exact clean counterfactuals, but complement rather than replace real adverse-weather capture (ACDC~\cite{sakaridis2021acdc}, Seeing Through Fog~\cite{bijelic2020fog}). (2) \emph{Stateless vs.\ stateful stacks}: isolating stateless detectors verified zero memoryless hysteresis; extending our five-stage schedule to ByteTrack~\cite{zhang2022bytetrack} or multi-frame detectors~\cite{zhu2017fgfa,wu2019selsa} will quantify true tracking lag. (3) \emph{Corpus size and CPU stride}: KITTI provides 18 daytime sequences (stride-5 for RT-DETR-L); our aligned RTX~4060 BDD100K runner (\texttt{scripts/run\_rtx4060\_bdd100k.py}) enables full 100-video multi-weather GPU expansion. (4) \emph{2D recall vs.\ closed-loop risk}: future work should weight IDD by distance and time-to-collision~\cite{dong2023robust3d}.
+
+\section{Conclusion}
+
+We audited and redesigned ADAS temporal perception benchmarking with a paired five-stage protocol enforcing 1:1 timestamp alignment, strict empty-GT exclusion, symmetric stateless inference, and video-level inference across 50,328 frame evaluations and 701,958 detections on 18 KITTI sequences. Cross-architecture parity within $\pm 5$\,pp is rejected across all corruptions: YOLO26n outperforms YOLOv8n in rain, glare, and CPU latency, while RT-DETR-L slashes fog and rain recall drops by 20.7--37.8\,pp yet remains vulnerable to motion blur. Stateless detectors recover completely upon disturbance release ($\max |R_{\mathrm{corrupt}}-R_{\mathrm{clean}}|=0.0000$), exposing persistent-shock censoring as a protocol artifact. Crucially, survivorship bias renders frame-level mean confidence blind to up to 64.2--75.0\% of severe recall collapses while shifting CNN and transformer ECE in opposite directions, underscoring the need for count- and optical-diagnostic SOTIF monitors.
+
+\section*{Acknowledgment}
+The authors thank the Department of Computer Science and Engineering, Jain (Deemed-to-be University), Bengaluru. Audited source code, unit tests, analysis scripts, and the local BDD100K GPU runner are openly archived in the repository.
+
+\bibliographystyle{IEEEtran}
+\bibliography{references}
+
+\end{document}

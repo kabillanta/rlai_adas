@@ -1,0 +1,14 @@
+{
+  "model": "yolo26n",
+  "weights": "yolo26n.pt",
+  "device": "cpu",
+  "imgsz": 640,
+  "stride": 1,
+  "n_sequences": 18,
+  "n_frame_rows": 24120,
+  "n_detection_rows": 259774,
+  "elapsed_s": 910.25,
+  "conf_primary": 0.25,
+  "iou_primary": 0.5,
+  "seed": 2026
+}
