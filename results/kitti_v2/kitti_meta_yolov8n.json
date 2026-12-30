@@ -1,0 +1,14 @@
+{
+  "model": "yolov8n",
+  "weights": "yolov8n.pt",
+  "device": "cpu",
+  "imgsz": 640,
+  "stride": 1,
+  "n_sequences": 18,
+  "n_frame_rows": 24120,
+  "n_detection_rows": 280654,
+  "elapsed_s": 1709.92,
+  "conf_primary": 0.25,
+  "iou_primary": 0.5,
+  "seed": 2026
+}

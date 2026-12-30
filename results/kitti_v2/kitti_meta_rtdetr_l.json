@@ -1,0 +1,14 @@
+{
+  "model": "rtdetr_l",
+  "weights": "rtdetr-l.pt",
+  "device": "cpu",
+  "imgsz": 640,
+  "stride": 5,
+  "n_sequences": 18,
+  "n_frame_rows": 2088,
+  "n_detection_rows": 161530,
+  "elapsed_s": 6301.67,
+  "conf_primary": 0.25,
+  "iou_primary": 0.5,
+  "seed": 2026
+}
